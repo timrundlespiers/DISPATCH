@@ -1,1 +1,1 @@
-window.LOCAL_ROUTES = {"asof": "16:34", "items": [{"name": "GSTT", "status": "nogo", "cause": "area not active"}, {"name": "GOSH", "status": "nogo", "cause": "jamming [A4673/26]"}]};
+window.LOCAL_ROUTES = {"asof": "16:45", "items": [{"name": "GSTT", "status": "nogo", "cause": "area not active"}, {"name": "GOSH", "status": "nogo", "cause": "jamming [A4673/26]"}]};
