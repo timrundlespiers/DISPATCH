@@ -311,7 +311,7 @@ def build_map_url(notams):
     )
     return url, legend
 
-JAM_QCODES   = ['QGPXX', 'QGPAS', 'QGPWS', 'QNAVW', 'QNVXX']
+JAM_QCODES   = ['QGPXX', 'QGPAS', 'QGPWS']
 JAM_KEYWORDS = ['JAM', 'GNSS', 'GPS SIGNAL', 'GPS/GNSS', 'GPS UNRELIABLE',
                 'INTERFERENCE', 'SIGNAL UNRELIABLE', 'GPS OUTAGE']
 
