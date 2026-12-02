@@ -77,8 +77,7 @@ def route_status(mod, designators):
                n.get("jamming") is True or
                mod.is_jamming_notam(f"{n['id']} {n['text']}"))]
     if jam:
-        ids = ",".join(n.get("id","?") for n in jam)
-        return "nogo", "jamming [" + ids + "]"
+        return "nogo", "jamming"
 
     # Our TDA/TRA must be active (radius-filtered OR raw-feed designator match)
     if not (_area_active(notams, designators) or _own_area_active(mod, designators)):
