@@ -202,6 +202,38 @@ def is_active_today(text):
     return b_dt <= today_end and c_dt >= today_start
 
 
+
+JAM_MARGIN_KM = 0.0   # extra km beyond the NOTAM's own stated radius before NOGO
+
+
+def jamming_footprint(text):
+    """Return (lat, lon, radius_km) describing the area a jamming NOTAM itself
+    declares, or None if unreadable.
+    1) Q-line area field: ddmmN dddmmW + 3-digit NM radius.
+    2) Fallback: first full body coord (ddmmssN dddmmssW) + largest NM figure.
+    """
+    q = re.search(r'Q\)[^\n]*', text)
+    if q:
+        m = re.search(r'(\d{2})(\d{2})([NS])(\d{3})(\d{2})([EW])(\d{3})\b', q.group(0))
+        if m:
+            lat = int(m.group(1)) + int(m.group(2)) / 60.0
+            if m.group(3) == 'S':
+                lat = -lat
+            lon = int(m.group(4)) + int(m.group(5)) / 60.0
+            if m.group(6) == 'W':
+                lon = -lon
+            rad_nm = int(m.group(7))
+            if rad_nm > 0:
+                return lat, lon, rad_nm * 1.852
+    c = re.search(r'(\d{2})(\d{2})(\d{2})N\s*(\d{3})(\d{2})(\d{2})W', text)
+    nms = [int(x) for x in re.findall(r'(\d{1,3})\s*NM', text)]
+    if c and nms:
+        lat = int(c.group(1)) + int(c.group(2)) / 60.0 + int(c.group(3)) / 3600.0
+        lon = -(int(c.group(4)) + int(c.group(5)) / 60.0 + int(c.group(6)) / 3600.0)
+        return lat, lon, max(nms) * 1.852
+    return None
+
+
 def fetch_notams():
     notams   = []
     seen_ids = set()
@@ -219,6 +251,27 @@ def fetch_notams():
                 if n["id"] in seen_ids:
                     continue
                 full_text = f"{n['id']} {n['text']}"
+
+                # Jamming — flag if our centre lies inside the NOTAM's own
+                # declared footprint (Q-line centre + radius), regardless of the
+                # tight area radius used for cranes etc.
+                if is_jamming_notam(full_text) and is_active_today(n["text"]):
+                    fp = jamming_footprint(full_text)
+                    if fp is not None:
+                        jlat, jlon, jrad_km = fp
+                        jam_dist = haversine_km(LAT_CENTRE, LON_CENTRE, jlat, jlon)
+                        if jam_dist <= jrad_km + JAM_MARGIN_KM:
+                            seen_ids.add(n["id"])
+                            notams.append({
+                                "id":          n["id"],
+                                "text":        n["text"][:500],
+                                "dist":        round(jam_dist, 1),
+                                "coord":       (jlat, jlon),
+                                "active_today": True,
+                                "jamming":     True,
+                            })
+                            continue
+
                 coord, dist = within_radius(full_text)
                 if coord is None:
                     continue
