@@ -221,7 +221,7 @@ def build_ops(data, kp_val, metar, extra):
             ["Overnight low", ov_low_field],
             ["Precipitation", precip_field],
             ["Visibility", vis_field],
-            ["EGLC METAR SURFACE", wind_field],
+            ["EGLC METAR SRFC", wind_field],
         ],
         "rows": rows.rstrip(),
     }
