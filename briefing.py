@@ -44,8 +44,8 @@ def get_forecast(days=2, lat=None, lon=None):
     la = lat if lat is not None else LAT
     lo = lon if lon is not None else LON
     url = (f"https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}"
-           f"&hourly=wind_speed_100m,temperature_2m"
-           f"&wind_speed_unit=ms&timezone={urllib.parse.quote(TZ)}&forecast_days={days}")
+           f"&hourly=wind_speed_80m,temperature_2m"
+           f"&models=ukmo_seamless&wind_speed_unit=ms&timezone={urllib.parse.quote(TZ)}&forecast_days={days}")
     return fetch_json(url)
 
 def day_window(fc, day_str, h0, h1):
@@ -54,7 +54,7 @@ def day_window(fc, day_str, h0, h1):
     out = []
     for i, t in enumerate(hh["time"]):
         if t[:10] == day_str and h0 <= int(t[11:13]) <= h1:
-            out.append((t[11:16], hh["wind_speed_100m"][i]))
+            out.append((t[11:16], hh["wind_speed_80m"][i]))
     return out
 
 def slot_summary(win):
