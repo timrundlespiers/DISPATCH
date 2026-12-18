@@ -1,0 +1,16 @@
+name: nova-build
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build nova.js
+        env:
+          NOVA_CLIENT_ID: ${{ secrets.NOVA_ID }}
+          NOVA_CLIENT_SECRET: ${{ secrets.NOVA_SECRET }}
+        run: python nova_weather.py
