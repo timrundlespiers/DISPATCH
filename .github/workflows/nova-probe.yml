@@ -1,0 +1,17 @@
+name: nova-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Probe NOVA API
+        env:
+          NOVA_CLIENT_ID: ${{ secrets.NOVA_CLIENT_ID }}
+          NOVA_CLIENT_SECRET: ${{ secrets.NOVA_CLIENT_SECRET }}
+          NOVA_PROBE: '1'
+        run: python nova_weather.py
