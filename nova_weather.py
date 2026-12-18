@@ -40,8 +40,11 @@ def _req(url, data=None, headers=None):
 
 
 def get_token():
-    cid = os.environ["NOVA_CLIENT_ID"]
-    sec = os.environ["NOVA_CLIENT_SECRET"]
+    cid_raw = os.environ["NOVA_CLIENT_ID"]
+    sec_raw = os.environ["NOVA_CLIENT_SECRET"]
+    cid, sec = cid_raw.strip(), sec_raw.strip()
+    print(f"client_id={cid!r}  (len {len(cid)}, had_whitespace={cid != cid_raw})", file=sys.stderr)
+    print(f"secret len={len(sec)}  (had_whitespace={sec != sec_raw})", file=sys.stderr)
     basic = base64.b64encode(f"{cid}:{sec}".encode()).decode()
     basic_hdr = {"Authorization": "Basic " + basic}
 
