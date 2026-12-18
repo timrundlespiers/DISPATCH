@@ -2,13 +2,16 @@
 """
 NOVA (Unisphere) Drone API -> dispatch board weather.
 
-Read-only. Pulls the forecast for the GSTT and GOSH route missions and (in
-build mode) writes nova.js for the board. Pure standard library.
+Read-only. Pulls the forecast for the GSTT and GOSH route missions and writes
+nova.js for the board: per hour, the wind at each route's cruise height plus
+NOVA's own verdict (nominal / moderate / severe) against your mission limits.
+Pure standard library.
 
 Env:
   NOVA_CLIENT_ID, NOVA_CLIENT_SECRET   from NOVA: Settings > Org > API integration
 Optional:
-  NOVA_OUT     output path for build mode (default ./nova.js)
+  NOVA_OUT     output path (default ./nova.js)
+  NOVA_HOURS   forecast hours to pull (default 24)
   NOVA_PROBE   set to 1 to dump raw JSON (missions + one forecast) and exit
 
 Docs: https://docs.unisphere.io/unisphere-apis/drone
@@ -18,12 +21,16 @@ from datetime import datetime, timedelta, timezone
 
 AUTH_URL = "https://auth.unisphere.io/oauth2/token"
 API      = "https://api.unisphere.io/v1/drone"
-SCOPES   = "drone.missions.read drone.forecast.read"
-MISSIONS = {"GSTT": "London - GSTT Local", "GOSH": "London - GOSH Local"}
+
+# route -> NOVA mission name + cruise height (m) the wind is read at
+ROUTES = {
+    "GSTT": {"mission": "London - GSTT Local", "alt": 104},
+    "GOSH": {"mission": "London - GOSH Local", "alt": 145},
+}
+RANK = {"nominal": 0, "moderate": 1, "severe": 2, "unknown": 3}
 
 
 def _req(url, data=None, headers=None):
-    """POST/GET. Returns (status, headers, body_text) even on HTTP errors."""
     h = {"Accept": "application/json"}
     if headers:
         h.update(headers)
@@ -40,48 +47,33 @@ def _req(url, data=None, headers=None):
 
 
 def get_token():
-    cid_raw = os.environ["NOVA_CLIENT_ID"]
-    sec_raw = os.environ["NOVA_CLIENT_SECRET"]
-    cid, sec = cid_raw.strip(), sec_raw.strip()
-    print(f"client_id={cid!r}  (len {len(cid)}, had_whitespace={cid != cid_raw})", file=sys.stderr)
-    print(f"secret len={len(sec)}  (had_whitespace={sec != sec_raw})", file=sys.stderr)
-    basic = base64.b64encode(f"{cid}:{sec}".encode()).decode()
-    basic_hdr = {"Authorization": "Basic " + basic}
-
-    # Try the common client-credentials shapes; stop at the first that works.
-    attempts = [
-        ("basic auth + scope",   basic_hdr, {"grant_type": "client_credentials", "scope": SCOPES}),
-        ("basic auth, no scope", basic_hdr, {"grant_type": "client_credentials"}),
-        ("body creds + scope",   None,      {"grant_type": "client_credentials",
-                                             "client_id": cid, "client_secret": sec, "scope": SCOPES}),
-        ("body creds, no scope", None,      {"grant_type": "client_credentials",
-                                             "client_id": cid, "client_secret": sec}),
-    ]
-    for name, hdr, data in attempts:
-        status, _, text = _req(AUTH_URL, data=data, headers=hdr)
-        if status == 200:
-            print(f"token ok via: {name}")
-            return json.loads(text)["access_token"]
-        print(f"token attempt [{name}] -> {status}: {text[:300]}", file=sys.stderr)
-    print("all token attempts failed", file=sys.stderr)
-    sys.exit(1)
+    cid = os.environ["NOVA_CLIENT_ID"].strip()
+    sec = os.environ["NOVA_CLIENT_SECRET"].strip()
+    basic = {"Authorization": "Basic " + base64.b64encode(f"{cid}:{sec}".encode()).decode()}
+    status, _, text = _req(AUTH_URL, data={"grant_type": "client_credentials"}, headers=basic)
+    if status != 200:
+        # fall back to credentials in the body
+        status, _, text = _req(AUTH_URL, data={
+            "grant_type": "client_credentials", "client_id": cid, "client_secret": sec})
+    if status != 200:
+        print(f"token failed {status}: {text[:300]}", file=sys.stderr)
+        sys.exit(1)
+    return json.loads(text)["access_token"]
 
 
 def api_get(path, token, query=None):
-    url = API + path
-    if query:
-        url += "?" + urllib.parse.urlencode(query)
+    url = API + path + ("?" + urllib.parse.urlencode(query) if query else "")
     status, hdrs, text = _req(url, headers={"Authorization": "Bearer " + token})
     if status != 200:
         print(f"GET {path} -> {status}: {text[:300]}", file=sys.stderr)
-        return hdrs, None
-    return hdrs, (json.loads(text) if text.strip() else None)
+        return None
+    return json.loads(text) if text.strip() else None
 
 
 def _items(obj):
     if isinstance(obj, list):
         return obj
-    for k in ("items", "missions", "data", "results"):
+    for k in ("data", "items", "missions", "results"):
         if isinstance(obj, dict) and isinstance(obj.get(k), list):
             return obj[k]
     return []
@@ -89,7 +81,7 @@ def _items(obj):
 
 def find_mission_id(missions, name):
     for m in _items(missions):
-        if str(m.get("name", "")).strip().lower() == name.lower():
+        if str(m.get("name", "")).strip().lower() == name.strip().lower():
             return m.get("id") or m.get("mission_id")
     return None
 
@@ -98,40 +90,98 @@ def iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _interp(readings, parameter, alt):
+    """Value of a parameter at a height, interpolated between NOVA's levels."""
+    pts = sorted((r["altitude"], r["value"]) for r in readings
+                 if r.get("parameter") == parameter
+                 and r.get("altitude") is not None and r.get("value") is not None)
+    if not pts:
+        return None
+    if alt <= pts[0][0]:
+        return round(pts[0][1], 1)
+    if alt >= pts[-1][0]:
+        return round(pts[-1][1], 1)
+    for (a0, v0), (a1, v1) in zip(pts, pts[1:]):
+        if a0 <= alt <= a1:
+            f = (alt - a0) / (a1 - a0) if a1 != a0 else 0
+            return round(v0 + f * (v1 - v0), 1)
+    return round(pts[-1][1], 1)
+
+
+def _reading(readings, parameter, altitude):
+    for r in readings:
+        if r.get("parameter") == parameter and r.get("altitude") == altitude:
+            return r.get("value")
+    return None
+
+
+def parse_forecast(fc, alt):
+    """Per hour: wind at cruise height + NOVA's worst verdict across points."""
+    series = fc.get("locations") or fc.get("routes") or [{"timesteps": fc.get("timesteps", [])}]
+    byt = {}
+    for s in series:
+        for ts in s.get("timesteps", []):
+            t = ts.get("valid_time")
+            rs = ts.get("readings", [])
+            st = (ts.get("evaluation") or {}).get("status", "unknown")
+            rec = {
+                "t": t[11:16] if t else "",
+                "iso": t,
+                "ws": _interp(rs, "wind_speed", alt),
+                "gust": _interp(rs, "wind_gust", alt),
+                "dir": _interp(rs, "wind_direction", alt),
+                "temp": _reading(rs, "air_temperature", 2),
+                "status": st,
+            }
+            cur = byt.get(t)
+            if cur is None:
+                byt[t] = rec
+            else:  # worst case across locations at the same hour
+                if rec["ws"] is not None and (cur["ws"] is None or rec["ws"] > cur["ws"]):
+                    cur["ws"] = rec["ws"]
+                if rec["gust"] is not None and (cur["gust"] is None or rec["gust"] > cur["gust"]):
+                    cur["gust"] = rec["gust"]
+                if RANK.get(st, 3) > RANK.get(cur["status"], 3):
+                    cur["status"] = st
+    rows = [byt[k] for k in sorted(byt)]
+    return {"alt": alt, "rows": rows}
+
+
 def main():
     token = get_token()
-    _, missions = api_get("/missions", token)
+    missions = api_get("/missions", token)
 
     if os.environ.get("NOVA_PROBE") == "1":
         print("=== MISSIONS (raw) ===")
         print(json.dumps(missions, indent=2)[:7000])
-        gstt = find_mission_id(missions, MISSIONS["GSTT"])
-        print("\nGSTT mission id:", gstt)
-        print("GOSH mission id:", find_mission_id(missions, MISSIONS["GOSH"]))
-        if gstt:
+        mid = find_mission_id(missions, ROUTES["GSTT"]["mission"])
+        print("\nGSTT mission id:", mid)
+        if mid:
             now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-            _, fc = api_get(f"/missions/{gstt}/forecast", token,
-                            {"start": iso(now), "end": iso(now + timedelta(hours=12))})
-            print("\n=== FORECAST (GSTT, next 12h, raw) ===")
+            fc = api_get(f"/missions/{mid}/forecast", token,
+                         {"start": iso(now), "end": iso(now + timedelta(hours=12))})
+            print("\n=== FORECAST (GSTT) ===")
             print(json.dumps(fc, indent=2)[:9000])
         return
 
-    # ---- build mode: filled in once the probe shows the real field names ----
-    out = {}
-    for label, name in MISSIONS.items():
-        mid = find_mission_id(missions, name)
+    hours = int(os.environ.get("NOVA_HOURS", "24"))
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    out = {"updated": iso(now)}
+    for label, cfg in ROUTES.items():
+        mid = find_mission_id(missions, cfg["mission"])
         if not mid:
-            print(f"warning: mission not found: {name}", file=sys.stderr)
+            print(f"warning: mission not found: {cfg['mission']}", file=sys.stderr)
             continue
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        _, fc = api_get(f"/missions/{mid}/forecast", token,
-                        {"start": iso(now), "end": iso(now + timedelta(hours=24))})
-        out[label] = fc   # TODO: parse wind/altitude once field names confirmed
+        fc = api_get(f"/missions/{mid}/forecast", token,
+                     {"start": iso(now), "end": iso(now + timedelta(hours=hours))})
+        if fc:
+            out[label] = parse_forecast(fc, cfg["alt"])
 
     path = os.environ.get("NOVA_OUT", "nova.js")
     with open(path, "w") as f:
         f.write("window.NOVA = " + json.dumps(out) + ";")
     print("wrote", path)
+    print(json.dumps(out)[:4000])   # echo for inspection
 
 
 if __name__ == "__main__":
