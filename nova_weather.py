@@ -115,6 +115,30 @@ def _reading(readings, parameter, altitude):
     return None
 
 
+PARAM_LABEL = {
+    "wind_speed": "Wind", "wind_gust": "Gust", "wind_direction": "Wind dir",
+    "precipitation": "Precip", "precipitation_probability": "Precip",
+    "visibility": "Visibility", "kp_index_forecast": "KP",
+    "general_icing": "Icing", "thunderstorm_probability": "T-storm",
+    "air_temperature": "Temp", "relative_humidity": "Humidity", "dew_point": "Dew pt",
+    "cloud_base": "Cloud base", "cloud_ceiling": "Cloud ceiling", "cloud_cover_low": "Cloud",
+}
+
+
+def _pstat(ev):
+    """Per-parameter NOVA verdict (worst kept per label), nominal included."""
+    out = {}
+    if ev:
+        for pr in ev.get("parameters", []):
+            st = pr.get("status")
+            if st not in ("nominal", "moderate", "severe"):
+                continue
+            lab = PARAM_LABEL.get(pr.get("parameter"), pr.get("parameter"))
+            if RANK.get(st, 0) >= RANK.get(out.get(lab, "nominal"), 0):
+                out[lab] = st
+    return out
+
+
 def parse_forecast(fc, alt):
     """Per hour: wind at cruise height + NOVA's worst verdict across points."""
     series = fc.get("locations") or fc.get("routes") or [{"timesteps": fc.get("timesteps", [])}]
@@ -135,6 +159,7 @@ def parse_forecast(fc, alt):
                 "vis": _reading(rs, "visibility", None),
                 "kp": _reading(rs, "kp_index_forecast", None),
                 "status": st,
+                "_pstat": _pstat(ts.get("evaluation")),
             }
             cur = byt.get(t)
             if cur is None:
@@ -146,7 +171,17 @@ def parse_forecast(fc, alt):
                     cur["gust"] = rec["gust"]
                 if RANK.get(st, 3) > RANK.get(cur["status"], 3):
                     cur["status"] = st
-    rows = [byt[k] for k in sorted(byt)]
+                for lab, fst in rec["_pstat"].items():
+                    if RANK.get(fst, 0) > RANK.get(cur["_pstat"].get(lab, "nominal"), 0):
+                        cur["_pstat"][lab] = fst
+    rows = []
+    for k in sorted(byt):
+        r = byt[k]
+        ps = r.pop("_pstat", {})
+        r["pstat"] = ps
+        r["flags"] = sorted(([lab, sv] for lab, sv in ps.items() if sv != "nominal"),
+                            key=lambda x: -RANK[x[1]])
+        rows.append(r)
     return {"alt": alt, "rows": rows}
 
 
