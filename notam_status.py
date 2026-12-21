@@ -1,19 +1,26 @@
-import re
 #!/usr/bin/env python3
 """
 notam_status.py — writes route GO/NOGO into routes.js for the dispatch board.
 
 Rule (per ops):
- - GPS/GNSS jamming active today on a route => that route NOGO.
- - Our own TDA/TRA must be active today, else NOGO. Our area is matched by
-   designator against the raw NATS feeds, so it is found even when its centre
-   sits outside the route's capture radius.
+ - GPS/GNSS jamming active now on a route => that route NOGO.
+ - Our own TDA/TRA must be ACTIVE NOW, else NOGO. "Active now" means an
+   activation NOTAM for one of our designators whose B)..C) window contains
+   the current UTC time. Our area is matched by designator against the raw
+   NATS feeds too, so it is found even when its centre sits outside the
+   route's capture radius.
+ - Fails CLOSED: any feed/parse error yields NOGO or unknown, never GO.
 """
 import os, sys, json, re, importlib.util
-from datetime import datetime
+from datetime import datetime, timezone
 
 SCRIPTS = os.environ.get("SCRIPTS_DIR", os.path.dirname(os.path.abspath(__file__)))
 OUT = os.environ.get("OUT_DIR", "/Users/tim.rundle-spiers/Library/CloudStorage/GoogleDrive-tim.rundle-spiers@matternet.com/My Drive/DISPATCH BOARD") + "/routes.js"
+
+# Words that mark a NOTAM as an activation of our area
+_ACT_HINTS = ("ACTIVAT", "QRDCA")
+# Words that cancel / withdraw / deactivate an activation
+_CANCEL_HINTS = ("CNL", "CANCEL", "DEACTIVAT", "NOT ACTIVE", "WITHDRAWN")
 
 
 def load(name):
@@ -24,46 +31,86 @@ def load(name):
     return mod
 
 
-def _own_area_active(mod, designators):
-    """True if one of OUR designators is active today, checked against the raw
-    feeds (no radius filter) using the module's own parser."""
+def _parse_dt(s):
+    """YYMMDDHHMM (UTC) -> aware datetime, or None."""
+    try:
+        return datetime.strptime(s, "%y%m%d%H%M").replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+def _window(text):
+    """(start, end) UTC from the B)/C) fields. end=None means PERM/open-ended."""
+    b = re.search(r"\bB\)\s*(\d{10})", text)
+    c = re.search(r"\bC\)\s*([0-9]{10}|PERM\w*|EST\w*)", text, re.I)
+    start = _parse_dt(b.group(1)) if b else None
+    end = None
+    if c:
+        cv = c.group(1).upper()
+        if not (cv.startswith("PERM") or cv.startswith("EST")):
+            end = _parse_dt(cv)
+    return start, end
+
+
+def _is_activation(text):
+    tu = text.upper()
+    if any(h in tu for h in _CANCEL_HINTS):
+        return False
+    return any(h in tu for h in _ACT_HINTS)
+
+
+def _active_now(text, designators, now):
+    """True only if this NOTAM activates one of our designators and NOW is
+    inside its B)..C) window."""
+    tu = text.upper()
+    if not any(d.upper() in tu for d in designators):
+        return False
+    if not _is_activation(text):
+        return False
+    start, end = _window(text)
+    if start is None:
+        return False  # no parseable window -> do not treat as active (fail closed)
+    return now >= start and (end is None or now <= end)
+
+
+def _area_active(notams, designators, now):
+    for n in notams:
+        if _active_now(n.get("text", ""), designators, now):
+            return True
+    return False
+
+
+def _own_area_active(mod, designators, now):
+    """Check the raw NATS feeds (no radius filter). Returns True/False, or
+    None if the feeds could not be read at all (-> unknown)."""
     try:
         Parser = mod.NotamHTMLParser
         group  = mod.group_notams
-        active = mod.is_active_today
         fetch  = mod.fetch_url
         feeds  = mod.NATS_FEEDS
     except Exception:
-        return False
+        return None
+    read_any = False
     for url in feeds:
         try:
             html = fetch(url)
         except Exception:
             continue
+        read_any = True
         if not any(d.upper() in html.upper() for d in designators):
             continue
         try:
             p = Parser(); p.feed(html)
             for n in group(p.get_blocks()):
-                t = n["text"].upper()
-                if any(d.upper() in t for d in designators) and active(n["text"]):
+                if _active_now(n["text"], designators, now):
                     return True
         except Exception:
-            return True   # designator present in a current feed; assume active
-    return False
-
-
-def _area_active(notams, designators):
-    for n in notams:
-        if not n.get("active_today"):
+            # parse error on this feed: try the others, never assume active
             continue
-        t = n["text"].upper()
-        if any(d.upper() in t for d in designators):
-            return True
-    return False
+    return False if read_any else None
 
 
-def route_status(mod, designators):
+def route_status(mod, designators, now):
     """Return (status, cause) for one route."""
     try:
         notams = mod.fetch_notams()
@@ -71,30 +118,44 @@ def route_status(mod, designators):
         print(f"  fetch failed: {e}", file=sys.stderr)
         return "unknown", "feed error"
 
-    # Jamming active today => NOGO
+    # Jamming active now => NOGO
     jam = [n for n in notams
-           if n.get("active_today") and (
+           if _active_now_generic(n, now) and (
                n.get("jamming") is True or
                mod.is_jamming_notam(f"{n['id']} {n['text']}"))]
     if jam:
         return "nogo", "jamming"
 
-    # Our TDA/TRA must be active (radius-filtered OR raw-feed designator match)
-    if not (_area_active(notams, designators) or _own_area_active(mod, designators)):
-        return "nogo", "area not active"
+    # Our TDA/TRA must be active NOW (radius-filtered OR raw-feed designator match)
+    if _area_active(notams, designators, now):
+        return "go", ""
+    own = _own_area_active(mod, designators, now)
+    if own is True:
+        return "go", ""
+    if own is None:
+        return "unknown", "feed error"
+    return "nogo", "area not active"
 
-    return "go", ""
+
+def _active_now_generic(n, now):
+    """Window check for a jamming NOTAM (any designator)."""
+    start, end = _window(n.get("text", ""))
+    if start is None:
+        # fall back to the feed's own flag if present
+        return bool(n.get("active_today"))
+    return now >= start and (end is None or now <= end)
 
 
 def main():
+    now = datetime.now(timezone.utc)
     sw = load("southwark_notam_report.py")
     gh = load("gosh_notam_report.py")
 
-    gstt_status, gstt_cause = route_status(sw, ["EGTR196", "EGD196A"])
-    gosh_status, gosh_cause = route_status(gh, ["EGD174A"])
+    gstt_status, gstt_cause = route_status(sw, ["EGTR196", "EGD196A"], now)
+    gosh_status, gosh_cause = route_status(gh, ["EGD174A"], now)
 
     routes = {
-        "asof": datetime.now().strftime("%H:%M"),
+        "asof": now.strftime("%H:%M"),
         "items": [
             {"name": "GSTT", "status": gstt_status, "cause": gstt_cause},
             {"name": "GOSH", "status": gosh_status, "cause": gosh_cause},
