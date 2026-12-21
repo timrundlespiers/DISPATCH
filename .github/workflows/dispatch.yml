@@ -16,8 +16,10 @@ jobs:
       - name: Run scripts
         env:
           OUT_DIR: ${{ github.workspace }}
+          NOVA_CLIENT_ID: ${{ secrets.NOVA_ID }}
+          NOVA_CLIENT_SECRET: ${{ secrets.NOVA_SECRET }}
         run: |
-          for s in qnh_local notam_status; do
+          for s in qnh_local notam_status nova_weather; do
             ok=0
             for i in 1 2 3; do
               python $s.py && { ok=1; break; } || sleep 10
@@ -28,7 +30,7 @@ jobs:
         run: |
           git config user.name "dispatch-bot"
           git config user.email "bot@dispatch"
-          git add qnh.js routes.js
+          git add qnh.js routes.js nova.js
           git commit -m "update data" || echo "no change"
           for i in 1 2 3; do
             git pull --rebase && git push && break || sleep 5
