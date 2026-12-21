@@ -131,6 +131,9 @@ def parse_forecast(fc, alt):
                 "gust": _interp(rs, "wind_gust", alt),
                 "dir": _interp(rs, "wind_direction", alt),
                 "temp": _reading(rs, "air_temperature", 2),
+                "precip": _reading(rs, "precipitation", None),
+                "vis": _reading(rs, "visibility", None),
+                "kp": _reading(rs, "kp_index_forecast", None),
                 "status": st,
             }
             cur = byt.get(t)
@@ -164,8 +167,9 @@ def main():
             print(json.dumps(fc, indent=2)[:9000])
         return
 
-    hours = int(os.environ.get("NOVA_HOURS", "24"))
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start = now.replace(hour=0)            # from midnight so earlier ops hours are included
+    end = start + timedelta(hours=60)      # covers today + tomorrow in full
     out = {"updated": iso(now)}
     for label, cfg in ROUTES.items():
         mid = find_mission_id(missions, cfg["mission"])
@@ -173,7 +177,7 @@ def main():
             print(f"warning: mission not found: {cfg['mission']}", file=sys.stderr)
             continue
         fc = api_get(f"/missions/{mid}/forecast", token,
-                     {"start": iso(now), "end": iso(now + timedelta(hours=hours))})
+                     {"start": iso(start), "end": iso(end)})
         if fc:
             out[label] = parse_forecast(fc, cfg["alt"])
 
