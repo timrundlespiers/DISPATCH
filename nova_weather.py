@@ -24,8 +24,11 @@ API      = "https://api.unisphere.io/v1/drone"
 
 # route -> NOVA mission name + cruise height (m) the wind is read at
 ROUTES = {
-    "GSTT": {"mission": "London - GSTT Local", "alt": 104},
-    "GOSH": {"mission": "London - GOSH Local", "alt": 145},
+    # NOVA evaluates both missions at 100m AGL (it uses AGL, set org-wide), and the
+    # forecast has a reading at exactly 100m, so reading the 100m layer makes the
+    # board's displayed wind the same figure NOVA judges its GO/NOGO against.
+    "GSTT": {"mission": "London - GSTT Local", "alt": 100},
+    "GOSH": {"mission": "London - GOSH Local", "alt": 100},
 }
 RANK = {"nominal": 0, "moderate": 1, "severe": 2, "unknown": 3}
 
